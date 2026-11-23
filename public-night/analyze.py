@@ -8,16 +8,20 @@ Usage: analyze.py RUN_DIR [RUN_DIR ...]
 
 A = pi-inkling (Pi 1.6.0), B = spidair-inkling. A pair is one task run by both harnesses, both cells "done" with a
 bench record and clean: no harness error, no kill, no llama-swap restart during the cell, and no truncated stream.
-Excluded cells are listed with their reason and counted per harness. They are never silently dropped.
+Timeouts stay in the pairs. A timeout is a cut run: its tokens and time are capped, so:
+- primary pass: a timeout is a fail (passed and not timed out)
+- secondary pass: pass including timeouts (the grader's verdict as it stands)
+- time per task: a timeout counts at the per-task limit (600 s)
+A timeout is a cell whose bench wall time reached the limit, or that the bench flagged as timed out.
+Cells excluded from the pairs are listed with their reason and counted per harness. They are never silently dropped.
 
-- pass/fail: exact McNemar test (two-sided binomial on the discordant pairs)
+- McNemar exact test on the discordant pairs, for the primary and the secondary pass
 - wall, requests, tokens, tool calls: paired differences B minus A, mean and median, percentile bootstrap 95 % CI
   of the mean, exact two-sided sign test on the non-zero differences, and ratio of totals B/A with a bootstrap CI
-- model time vs harness time per cell: model time is the sum of the proxy's request times (captures since the
-  timing fields were added); harness time is the bench wall time minus model time
-- condition check: median decode tok/s per harness (completion tokens over the time after the first byte).
-  Flagged when the two medians differ by more than 5 percent (relative to Pi)
-- tokens per passed task, and zero-usage, failed (retried) and truncated requests per harness
+- model time vs harness time per cell (clean cells): model time is the sum of the proxy's request times (captures
+  since the timing fields were added); harness time is the bench wall time minus model time
+- condition check: median decode tok/s per harness. Flagged when the two medians differ by more than 5 percent
+- tokens per passed task (primary passes), and zero-usage, failed (retried), truncated and timeout counts per harness
 """
 import collections
 import json
@@ -31,7 +35,25 @@ A, B = "pi-inkling", "spidair-inkling"
 REPS = 10000
 SEED = 20261122
 DECODE_TOL = 0.05
+TASK_TIMEOUT_S = 600   # the per-task timeout_s in config/bench.template.toml
 EXPLORE_TOOLS = {"read", "ls", "cat"}
+
+
+def is_timeout(rec):
+    """A cell is a timeout when the bench wall time reached the per-task limit, or the bench flagged it. The grader
+    still scores the workspace, but the harness was cut mid-request."""
+    wall = rec.get("wall_s")
+    return bool(rec.get("timed_out")) or (wall is not None and wall >= TASK_TIMEOUT_S)
+
+
+def passed_primary(rec):
+    """Primary pass: the grader passed and the run was not cut. A timeout is a fail."""
+    return bool(rec.get("pass")) and not is_timeout(rec)
+
+
+def passed_incl(rec):
+    """Secondary pass: the grader passed, timeouts included."""
+    return bool(rec.get("pass"))
 
 
 def _capture(path):
@@ -62,7 +84,8 @@ def request_rows(run_dir):
         rows.append({"status": status, "prompt": prompt, "completion": comp,
                      "cache_read": u.get("cache_read") or 0, "ttfb_s": ttfb, "elapsed_s": elapsed,
                      "decode_tok_s": decode, "zero_usage": status == 200 and (comp == 0 or prompt == 0),
-                     "failed": status != 200, "truncated": bool(rec.get("truncated"))})
+                     "failed": status != 200, "truncated": bool(rec.get("truncated")),
+                     "t_start": t_start, "t_end": t_end})
     return rows
 
 
@@ -132,7 +155,7 @@ def failure_kind(status, rec, run_dir):
         return "operator_kill"
     if rec.get("error"):
         return "harness_error"
-    if rec.get("timed_out"):
+    if is_timeout(rec):
         return "timeout"
     if rec.get("pass"):
         return "pass"
@@ -149,9 +172,14 @@ def failure_kind(status, rec, run_dir):
 
 def metric(rec, name):
     if name == "pass":
-        return 1.0 if rec.get("pass") else 0.0
+        return 1.0 if passed_primary(rec) else 0.0
+    if name == "pass_incl":
+        return 1.0 if passed_incl(rec) else 0.0
     if name == "wall_s":
-        return rec.get("wall_s")
+        wall = rec.get("wall_s")
+        if wall is None:
+            return None
+        return float(TASK_TIMEOUT_S) if is_timeout(rec) else wall
     if name == "requests":
         return rec.get("chat_requests")
     if name == "prompt_tokens":
@@ -189,8 +217,9 @@ def load_cells(run_dirs):
 
 
 def cell_exclusion(c):
-    """Why a cell is left out of the paired statistics, or None for a clean cell. Cells that were not run or have
-    no record are not exclusions: they are just not paired."""
+    """Why a cell is left out of the paired statistics, or None. Timeouts are NOT excluded: they stay in the pairs,
+    with a fail for the primary pass and the time capped at the limit. Cells that were not run or have no record
+    are not exclusions: they are just not paired."""
     if c["status"] == "llama_swap_restart":
         return "llama_swap_restart"
     rec = c.get("record")
@@ -236,10 +265,10 @@ def boot_ci(values, stat, rng):
     return reps[int(0.025 * REPS)], reps[int(0.975 * REPS) - 1]
 
 
-def mcnemar(pr):
-    b = sum(1 for _, a, s in pr if a.get("pass") and not s.get("pass"))   # Pi only
-    c = sum(1 for _, a, s in pr if not a.get("pass") and s.get("pass"))   # spidair only
-    both = sum(1 for _, a, s in pr if a.get("pass") and s.get("pass"))
+def mcnemar(pr, passf):
+    b = sum(1 for _, a, s in pr if passf(a) and not passf(s))   # Pi only
+    c = sum(1 for _, a, s in pr if not passf(a) and passf(s))   # spidair only
+    both = sum(1 for _, a, s in pr if passf(a) and passf(s))
     neither = len(pr) - b - c - both
     return {"n": len(pr), "pass_pi": both + b, "pass_spidair": both + c, "both": both, "pi_only": b,
             "spidair_only": c, "neither": neither, "p_exact": binom_two_sided(min(b, c), b + c)}
@@ -272,8 +301,28 @@ def fnum(v, nd=1):
     return f"{v:.{nd}f}"
 
 
+def pct(n, d):
+    return f"{n}/{d} = {100 * n / d:.1f} %" if d else "-"
+
+
+def union_seconds(spans):
+    """Length of the union of time spans. Overlapping requests count once: a client that gave up while the proxy kept
+    the upstream stream open would otherwise be counted twice."""
+    total, cur = 0.0, None
+    for s, e in sorted(spans):
+        if cur is None or s > cur[1]:
+            if cur is not None:
+                total += cur[1] - cur[0]
+            cur = [s, e]
+        else:
+            cur[1] = max(cur[1], e)
+    if cur is not None:
+        total += cur[1] - cur[0]
+    return total
+
+
 def time_split(cells):
-    """Per clean cell: bench wall time, model time (sum of request times) and harness time (the rest)."""
+    """Per clean cell: bench wall time (capped at the limit for a timeout), model time and harness time."""
     rows = []
     for c in cells:
         rec = c.get("record")
@@ -281,10 +330,12 @@ def time_split(cells):
             continue
         reqs = request_rows(rec["run_dir"])
         timed = [r["elapsed_s"] for r in reqs if r["elapsed_s"] is not None]
-        model = sum(timed) if timed and len(timed) == len(reqs) else None
-        wall = rec.get("wall_s")
+        spans = [(r["t_start"], r["t_end"]) for r in reqs if r["t_start"] is not None and r["t_end"] is not None]
+        model = union_seconds(spans) if spans and len(spans) == len(reqs) else None
+        wall = metric(rec, "wall_s")
         rows.append({"idx": c["idx"], "harness": c["harness"], "task": c["task"], "wall_s": wall,
-                     "model_s": model, "harness_s": (wall - model) if model is not None and wall is not None else None,
+                     "timeout": is_timeout(rec), "model_s": model,
+                     "harness_s": (wall - model) if model is not None and wall is not None else None,
                      "timed_requests": len(timed), "requests": len(reqs)})
     return rows
 
@@ -305,14 +356,14 @@ def decode_check(cells):
 
 
 def per_harness_counts(all_cells, clean_cells):
-    """Tokens and passes over clean cells. Request-level counts (zero usage, failed, truncated) over every cell that
-    has a record, so the excluded cells stay visible."""
+    """Tokens and primary passes over clean cells. Request-level counts and the timeout and pass-rate counts over every
+    done cell, so the excluded cells stay visible."""
     out = {}
     for h in (A, B):
         mine = [c for c in clean_cells if c["harness"] == h and c["status"] == "done" and c.get("record")]
         total_tokens = sum((c["record"].get("prompt_tokens") or 0) + (c["record"].get("completion_tokens") or 0)
                            for c in mine)
-        passes = sum(1 for c in mine if c["record"].get("pass"))
+        passes = sum(1 for c in mine if passed_primary(c["record"]))
         zero = failed = requests = truncated = 0
         for c in all_cells:
             if c["harness"] != h or not c.get("record") or not c["record"].get("run_dir"):
@@ -323,10 +374,18 @@ def per_harness_counts(all_cells, clean_cells):
                 failed += r["failed"]
                 truncated += r["truncated"]
         restarts = sum(1 for c in all_cells if c["harness"] == h and c["status"] == "llama_swap_restart")
+        done_all = [c for c in all_cells if c["harness"] == h and c["status"] == "done" and c.get("record")]
+        timeouts = sum(1 for c in done_all if is_timeout(c["record"]))
+        primary_all = sum(1 for c in done_all if passed_primary(c["record"]))
+        incl_all = sum(1 for c in done_all if passed_incl(c["record"]))
         out[h] = {"clean_cells": len(mine), "passes": passes, "tokens": total_tokens,
                   "tokens_per_pass": total_tokens / passes if passes else None,
                   "requests": requests, "zero_usage_requests": zero, "failed_requests_retried": failed,
-                  "truncated_requests": truncated, "llama_swap_restart_cells": restarts}
+                  "truncated_requests": truncated, "llama_swap_restart_cells": restarts,
+                  "done_cells": len(done_all), "timeouts": timeouts,
+                  "passes_primary": primary_all, "pass_rate_primary": primary_all / len(done_all) if done_all else None,
+                  "passes_incl_timeouts": incl_all,
+                  "pass_rate_incl_timeouts": incl_all / len(done_all) if done_all else None}
     return out
 
 
@@ -351,21 +410,30 @@ def analyze(cells):
     clean = [c for c in cells if cell_exclusion(c) is None]
     pr, singles, excluded = pairs_of(cells)
     reasons = collections.Counter(r for _, _, r in excluded)
-    res = {"pairs": len(pr), "unpaired_clean_cells": singles, "excluded": excluded, "pass": None, "metrics": {}}
+    timeouts_in_pairs = {A: sum(1 for _, a, _ in pr if is_timeout(a)), B: sum(1 for _, _, s in pr if is_timeout(s))}
+    res = {"pairs": len(pr), "unpaired_clean_cells": singles, "excluded": excluded,
+           "timeouts_in_pairs": timeouts_in_pairs, "pass": None, "pass_incl_timeouts": None, "metrics": {}}
     md = ["## Paired statistics", "",
           f"Pairs (both harnesses clean and done, same task): **{len(pr)}**. Unpaired clean cells: {len(singles)}. "
           f"Excluded cells: {len(excluded)}"
-          + (" (" + ", ".join(f"{k} {v}" for k, v in sorted(reasons.items())) + ")" if reasons else "") + ".", ""]
+          + (" (" + ", ".join(f"{k} {v}" for k, v in sorted(reasons.items())) + ")" if reasons else "") + ".",
+          f"Timeouts inside the pairs: pi-inkling {timeouts_in_pairs[A]}, spidair-inkling {timeouts_in_pairs[B]}. "
+          f"A timeout is a fail for the primary pass, and its time is capped at {TASK_TIMEOUT_S} s.", ""]
     if pr:
-        mc = mcnemar(pr)
+        mc = mcnemar(pr, passed_primary)
+        mci = mcnemar(pr, passed_incl)
         res["pass"] = mc
-        md += ["### Pass / fail (McNemar exact)", "",
+        res["pass_incl_timeouts"] = mci
+        md += ["### Pass / fail, primary (a timeout is a fail; McNemar exact)", "",
                f"Pi passes {mc['pass_pi']} of {mc['n']}, spidair passes {mc['pass_spidair']} of {mc['n']}. "
-               f"Discordant: Pi only {mc['pi_only']}, spidair only {mc['spidair_only']}. Exact two-sided p = {mc['p_exact']:.3f}.", ""]
+               f"Discordant: Pi only {mc['pi_only']}, spidair only {mc['spidair_only']}. Exact two-sided p = {mc['p_exact']:.3f}.", "",
+               "### Pass / fail, secondary (pass including timeouts; McNemar exact)", "",
+               f"Pi passes {mci['pass_pi']} of {mci['n']}, spidair passes {mci['pass_spidair']} of {mci['n']}. "
+               f"Discordant: Pi only {mci['pi_only']}, spidair only {mci['spidair_only']}. Exact two-sided p = {mci['p_exact']:.3f}.", ""]
         md += ["### Paired differences (spidair minus Pi)", "",
                "| metric | Pi mean | spidair mean | mean diff [95% CI] | median diff | sign + / - | sign p | ratio of totals [95% CI] |",
                "|---|---|---|---|---|---|---|---|"]
-        for name in ("wall_s", "requests", "tool_calls", "prompt_tokens", "completion_tokens", "total_tokens"):
+        for name in ("pass", "pass_incl", "wall_s", "requests", "tool_calls", "prompt_tokens", "completion_tokens", "total_tokens"):
             m = paired(pr, name, rng)
             if m is None:
                 continue
@@ -388,10 +456,11 @@ def analyze(cells):
     res["time_split"] = split
     md += ["", "## Model time vs harness time per cell", ""]
     if split:
-        md += ["| idx | harness | task | wall s | model s | harness s | timed / requests |", "|---|---|---|---|---|---|---|"]
+        md += ["| idx | harness | task | wall s (timeout = cap) | timeout | model s | harness s | timed / requests |",
+               "|---|---|---|---|---|---|---|---|"]
         for r in split:
-            md.append(f"| {r['idx']} | {r['harness']} | {r['task']} | {fnum(r['wall_s'])} | {fnum(r['model_s'])} | "
-                      f"{fnum(r['harness_s'])} | {r['timed_requests']} / {r['requests']} |")
+            md.append(f"| {r['idx']} | {r['harness']} | {r['task']} | {fnum(r['wall_s'])} | {'yes' if r['timeout'] else ''} | "
+                      f"{fnum(r['model_s'])} | {fnum(r['harness_s'])} | {r['timed_requests']} / {r['requests']} |")
         md.append("")
         md.append("Model time is available only for captures recorded with timing fields (new runs). "
                   "Harness time is wall time minus model time: tool execution, startup and grading. Clean cells only.")
@@ -411,8 +480,15 @@ def analyze(cells):
 
     counts = per_harness_counts(cells, clean)
     res["counts"] = counts
-    md += ["", "## Tokens per passed task, and request counts (all cells)", "",
-           "| harness | clean cells | passes | tokens | tokens per pass | requests | zero-usage | failed (retried) | truncated | llama-swap restart cells |",
+    md += ["", "## Pass rates and timeouts (all done cells, both harnesses)", "",
+           "| harness | done cells | timeouts | pass, primary (timeout = fail) | pass incl. timeouts (secondary) |",
+           "|---|---|---|---|---|"]
+    for h in (A, B):
+        k = counts[h]
+        md.append(f"| {h} | {k['done_cells']} | {k['timeouts']} | {pct(k['passes_primary'], k['done_cells'])} | "
+                  f"{pct(k['passes_incl_timeouts'], k['done_cells'])} |")
+    md += ["", "## Tokens per passed task (primary), and request counts (all cells)", "",
+           "| harness | clean cells | passes (primary) | tokens | tokens per pass | requests | zero-usage | failed (retried) | truncated | llama-swap restart cells |",
            "|---|---|---|---|---|---|---|---|---|---|"]
     for h in (A, B):
         k = counts[h]
@@ -431,20 +507,38 @@ def analyze(cells):
     return {"markdown": "\n".join(md), "json": res}
 
 
+def run_provenance(run):
+    """One line per run: run id, harnesses, spidair commit and effort-ladder setting, read from the run's own files."""
+    rc = json.loads((run / "run-config.json").read_text()) if (run / "run-config.json").exists() else {}
+    snap = json.loads((run / "snapshot.json").read_text()) if (run / "snapshot.json").exists() else {}
+    commit = snap.get("yoc_harness_commit", "no snapshot (pi-only run)")
+    return (f"- `{run.name}`: harnesses {rc.get('harnesses', '?')}, yoc-harness commit `{commit}`, "
+            f"effort ladder {rc.get('spidair_effort_ladder', '?')}, tasks {rc.get('tasks_file', '?')}")
+
+
 def main():
-    if len(sys.argv) < 2:
+    argv = sys.argv[1:]
+    out_dir = None
+    if "--out" in argv:
+        i = argv.index("--out")
+        out_dir = pathlib.Path(argv[i + 1]).resolve()
+        argv = argv[:i] + argv[i + 2:]
+    if not argv:
         raise SystemExit(__doc__)
-    runs = [pathlib.Path(a).resolve() for a in sys.argv[1:]]
+    runs = [pathlib.Path(a).resolve() for a in argv]
     cells, dupes = load_cells(runs)
     out = analyze(cells)
+    head = ["# Combined analysis", "", "Runs merged (paired by task name):"] + [run_provenance(r) for r in runs] + [""]
+    out["markdown"] = "\n".join(head) + "\n" + out["markdown"]
     if dupes:
         out["markdown"] += "\n\nDuplicate (task, harness) across runs, the later run kept: " + \
             "; ".join(f"{t}/{h} ({a} then {b})" for t, h, a, b in dupes)
         out["json"]["duplicates"] = dupes
-    target = runs[0]
-    notes = target / "notes.txt"
+    target = out_dir or runs[0]
+    target.mkdir(parents=True, exist_ok=True)
+    notes = runs[0] / "notes.txt"
     if notes.exists():
-        out["markdown"] += "\n\n## Notes\n\n" + notes.read_text().strip()
+        out["markdown"] += "\n\n## Notes (from the first run)\n\n" + notes.read_text().strip()
         out["json"]["notes"] = notes.read_text().strip()
     out["json"]["runs"] = [r.name for r in runs]
     (target / "analysis.md").write_text(out["markdown"] + "\n")

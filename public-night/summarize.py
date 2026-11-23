@@ -15,7 +15,7 @@ CAP_S = 9000
 COLS = ["idx", "harness", "task", "status", "kind", "pass", "bench_wall_s", "sched_wall_s", "requests",
         "prompt_tokens", "completion_tokens", "cache_read_tokens", "tool_calls", "timed_out", "http_errors",
         "error", "tests_tampered", "served_models", "limit_s", "llama_swap_before", "llama_swap_after",
-        "llama_swap_restart", "truncated_requests", "pytest", "run_dir"]
+        "llama_swap_restart", "truncated_requests", "timeout", "pytest", "run_dir"]
 
 
 def load_cells(run):
@@ -56,7 +56,8 @@ def rows(cells):
                     "limit_s": c.get("limit_s"), "pytest": rec.get("pytest"), "run_dir": run_dir,
                     "llama_swap_before": c.get("llama_swap_before"), "llama_swap_after": c.get("llama_swap_after"),
                     "llama_swap_restart": c.get("llama_swap_restart"),
-                    "truncated_requests": sum(r["truncated"] for r in analyze.request_rows(run_dir)) if run_dir else None})
+                    "truncated_requests": sum(r["truncated"] for r in analyze.request_rows(run_dir)) if run_dir else None,
+                    "timeout": analyze.is_timeout(rec) if rec else None})
     return out
 
 
@@ -79,6 +80,9 @@ def main():
 
     snap = json.loads((run / "snapshot.json").read_text()) if (run / "snapshot.json").exists() else {}
     lines = [f"# Night run {run.name}", ""]
+    timeouts = {h: sum(1 for r in table if r["harness"] == h and r["timeout"]) for h in ("pi-inkling", "spidair-inkling")}
+    lines += [f"- timeouts (bench wall time >= {analyze.TASK_TIMEOUT_S} s): pi-inkling {timeouts['pi-inkling']}, "
+              f"spidair-inkling {timeouts['spidair-inkling']}", ""]
     rc = json.loads((run / "run-config.json").read_text()) if (run / "run-config.json").exists() else {}
     if rc:
         lines += [f"- run: harnesses {rc.get('harnesses')}, tasks file {rc.get('tasks_file')}, "
@@ -103,15 +107,18 @@ def main():
                                        ["idx", "harness", "task", "status", "kind", "pass", "bench_wall_s",
                                         "sched_wall_s", "requests", "prompt_tokens", "completion_tokens",
                                         "tool_calls", "limit_s"]) + " |")
-    lines += ["", "## Per harness", "", "| harness | cells | done | pass | not done (not run, killed, restart) | charged s |",
-              "|---|---|---|---|---|---|"]
+    lines += ["", "## Per harness", "",
+              "| harness | cells | done | timeouts | pass, primary (timeout = fail) | pass incl. timeouts | not done (not run, killed, restart) | charged s |",
+              "|---|---|---|---|---|---|---|---|"]
     for h in ("pi-inkling", "spidair-inkling"):
         mine = [r for r in table if r["harness"] == h]
         done = [r for r in mine if r["status"] == "done"]
-        passed = sum(1 for r in done if r["pass"])
+        timed = sum(1 for r in done if r["timeout"])
+        primary = sum(1 for r in done if r["pass"] and not r["timeout"])
+        incl = sum(1 for r in done if r["pass"])
         skipped = len(mine) - len(done)
         charged = sum(r["sched_wall_s"] or 0 for r in mine)
-        lines.append(f"| {h} | {len(mine)} | {len(done)} | {passed} | {skipped} | {charged:.0f} |")
+        lines.append(f"| {h} | {len(mine)} | {len(done)} | {timed} | {primary} of {len(done)} | {incl} of {len(done)} | {skipped} | {charged:.0f} |")
     stats = analyze.analyze(cells)
     lines += ["", stats["markdown"]]
     (run / "summary.md").write_text("\n".join(lines) + "\n")
