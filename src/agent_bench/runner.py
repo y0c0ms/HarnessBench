@@ -126,7 +126,7 @@ def _workspace_diff(starter: pathlib.Path, ws: pathlib.Path, skip: set[str]) -> 
 
 
 def _usage(capture: pathlib.Path) -> dict:
-    n = p = c = cr = errors = rate_limited = 0
+    n = p = c = cr = cw = errors = rate_limited = 0
     served: set[str] = set()
     for f in capture.glob("*.json"):
         d = json.loads(f.read_text())
@@ -136,6 +136,7 @@ def _usage(capture: pathlib.Path) -> dict:
         p += d["usage"]["prompt"]
         c += d["usage"]["completion"]
         cr += d["usage"].get("cache_read", 0)
+        cw += d["usage"].get("cache_write", 0)
         if d.get("served_model"):
             served.add(d["served_model"])
         if d["status"] != 200:
@@ -144,6 +145,7 @@ def _usage(capture: pathlib.Path) -> dict:
             rate_limited += 1
     # What the provider said it served. More than one entry means the gateway moved the run to another model.
     return {"chat_requests": n, "prompt_tokens": p, "completion_tokens": c, "cache_read_tokens": cr,
+            "cache_write_tokens": cw,
             "http_errors": errors, "rate_limited": rate_limited,
             "served_models": ",".join(sorted(served)) or None}
 
@@ -151,7 +153,11 @@ def _usage(capture: pathlib.Path) -> dict:
 def _start_proxy(cfg: Config, sock: pathlib.Path, capture: pathlib.Path) -> subprocess.Popen:
     p = cfg.provider
     cmd = [sys.executable, "-m", "agent_bench.proxy", "--sock", str(sock), "--out", str(capture),
-           "--openai-base", p.openai_base_url, "--key-env", p.api_key_env]
+           "--openai-base", p.openai_base_url]
+    if p.passthrough:
+        cmd += ["--passthrough"]
+    else:
+        cmd += ["--key-env", p.api_key_env]
     if p.anthropic_base_url:
         cmd += ["--anthropic-base", p.anthropic_base_url]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
@@ -283,6 +289,7 @@ def run_one(cfg: Config, task: Task, harness: Harness, rep: int, attempt: int,
             except subprocess.TimeoutExpired:
                 proxy.kill()
         shutil.rmtree(io_dir, ignore_errors=True)
+        harness.cleanup(home)
 
     skip = {f.relative_to(task.tests).as_posix() for f in task.tests.rglob("*") if f.is_file()}
     if rec["killed"]:

@@ -1,0 +1,26 @@
+== nonloop8 ctx=131072 kv=q8_0/q4_0 n-cpu-moe=none
+  vram_after_load_MiB=14289
+{"short_decode_tps":29.771713685728198,"toks":300}
+{"long_prompt_tokens": 13192, "prefill_tps": 508.9, "decode_tps_at_depth": 26.8, "seconds": 28}
+  vram_after_long_MiB=14208
+== nonloop8-t6 ctx=131072 kv=q8_0/q4_0 n-cpu-moe=none
+  vram_after_load_MiB=14206
+{"short_decode_tps":31.599954301604548,"toks":300}
+{"long_prompt_tokens": 13192, "prefill_tps": 540.3, "decode_tps_at_depth": 30.5, "seconds": 26}
+  vram_after_long_MiB=14400
+== nonloop8-kvq4 ctx=131072 kv=q4_0/q4_0 n-cpu-moe=none
+  vram_after_load_MiB=13794
+{"short_decode_tps":31.812416120021545,"toks":300}
+{"long_prompt_tokens": 13192, "prefill_tps": 540.9, "decode_tps_at_depth": 30.3, "seconds": 26}
+  vram_after_long_MiB=13872
+== nonloop6 ctx=131072 kv=q4_0/q4_0 n-cpu-moe=none
+  vram_after_load_MiB=15079
+{"short_decode_tps":33.83770756434597,"toks":300}
+{"long_prompt_tokens": 13192, "prefill_tps": 605.0, "decode_tps_at_depth": 32.8, "seconds": 24}
+  vram_after_long_MiB=15036
+== nonloop4 ctx=131072 kv=q4_0/q4_0 n-cpu-moe=none
+  vram_after_load_MiB=16152
+{"short_decode_tps":38.606140158106996,"toks":300}
+{"long_prompt_tokens": 13192, "prefill_tps": 735.4, "decode_tps_at_depth": 35.9, "seconds": 20}
+  vram_after_long_MiB=16206
+2026-11-22 11:12:46 CTX TEST DONE

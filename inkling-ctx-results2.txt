@@ -1,0 +1,15 @@
+== vengeful-128k ctx=131072 kv=q8_0 n-cpu-moe=8
+  vram_after_load_MiB=14974
+{"short_decode_tps":28.034011350117986,"toks":300}
+{"long_prompt_tokens": 13192, "prefill_tps": 522.5, "decode_tps_at_depth": 28.7, "seconds": 27}
+  vram_after_long_MiB=15466
+== vengeful-256k ctx=262144 kv=q4_0 n-cpu-moe=10
+  vram_after_load_MiB=16247
+{"short_decode_tps":24.84107527460604,"toks":300}
+{"long_prompt_tokens": 13192, "prefill_tps": 473.0, "decode_tps_at_depth": 23.9, "seconds": 30}
+  vram_after_long_MiB=16258
+== main-128k ctx=131072 kv=q8_0 n-cpu-moe=8
+  vram_after_load_MiB=15709
+{"long_prompt_tokens": 13192, "prefill_tps": 356.6, "decode_tps_at_depth": 14.4, "seconds": 46}
+  vram_after_long_MiB=15805
+2026-11-22 11:08:43 CTX TEST DONE

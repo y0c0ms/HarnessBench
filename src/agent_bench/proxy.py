@@ -4,7 +4,7 @@ Listens on a unix socket. Every request is forwarded to the configured provider 
 (inbound auth headers from the harness are discarded), and one JSON record per request is written to OUT_DIR:
 request body, status, and token usage. The harness never sees the provider key.
 
-    python -m agent_bench.proxy --sock S --out DIR --openai-base URL [--anthropic-base URL] --key-env NAME
+    python -m agent_bench.proxy --sock S --out DIR --openai-base URL [--anthropic-base URL] --key-env NAME [--passthrough]
 """
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ import urllib.error
 import urllib.request
 
 SKIP_REQ_HEADERS = ("host", "content-length", "authorization", "x-api-key", "accept-encoding", "connection")
+# passthrough mode (direct Anthropic with the harness's own OAuth or key): these auth headers are kept and forwarded
+PASSTHROUGH_SKIP_REQ_HEADERS = ("host", "content-length", "accept-encoding", "connection")
 
 
 def _objects(data: bytes) -> list[dict]:
@@ -93,6 +95,22 @@ def served_model(data: bytes) -> str | None:
     return served
 
 
+def stream_truncated(data: bytes, req_body) -> bool:
+    """True when a streamed upstream reply stops early: no end marker ([DONE] or message_stop or response.completed),
+    or no usage object when the request asked for usage (stream_options.include_usage). Only for a request that was
+    streamed to the harness. The harness still receives the reply unchanged."""
+    if not (isinstance(req_body, dict) and req_body.get("stream") is True):
+        return False
+    text = data.decode("utf-8", "replace")
+    ended = "data: [DONE]" in text or "message_stop" in text or "response.completed" in text
+    if not ended:
+        return True
+    wants_usage = (req_body.get("stream_options") or {}).get("include_usage") is True
+    if wants_usage and not any(isinstance(o.get("usage"), dict) for o in _objects(data)):
+        return True
+    return False
+
+
 def join_url(base: str, path: str) -> str:
     """Join a provider base URL and a harness request path without doubling '/v1'."""
     if path.startswith("/v1") and base.endswith("/v1"):
@@ -151,7 +169,8 @@ def responses_sse(resp: dict) -> bytes:
     return "".join(out).encode()
 
 
-def make_handler(out_dir: pathlib.Path, openai_base: str, anthropic_base: str | None, key: str):
+def make_handler(out_dir: pathlib.Path, openai_base: str, anthropic_base: str | None, key: str | None,
+                  passthrough: bool = False):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
 
@@ -166,7 +185,7 @@ def make_handler(out_dir: pathlib.Path, openai_base: str, anthropic_base: str | 
             if wants_stream:
                 body = nonstream_body(body)
             is_anthropic = self.path.startswith("/v1/messages")
-            if is_anthropic:
+            if is_anthropic or passthrough:
                 if not anthropic_base:
                     self._reply(404, b'{"error":"no anthropic upstream configured"}', "application/json")
                     return
@@ -174,15 +193,19 @@ def make_handler(out_dir: pathlib.Path, openai_base: str, anthropic_base: str | 
             else:
                 upstream = join_url(openai_base, self.path)
             req = urllib.request.Request(upstream, data=body or None, method=self.command)
+            skip = PASSTHROUGH_SKIP_REQ_HEADERS if passthrough else SKIP_REQ_HEADERS
             for k, v in self.headers.items():
-                if k.lower() not in SKIP_REQ_HEADERS:
+                if k.lower() not in skip:
                     req.add_header(k, v)
-            if is_anthropic:
-                req.add_header("x-api-key", key)
-            else:
-                req.add_header("Authorization", f"Bearer {key}")
+            if not passthrough:
+                if is_anthropic:
+                    req.add_header("x-api-key", key)
+                else:
+                    req.add_header("Authorization", f"Bearer {key}")
             try:
+                t_start = time.time()
                 r = urllib.request.urlopen(req, timeout=900)
+                t_first = time.time()   # the upstream's response headers are in: its first byte
                 code, data = r.status, r.read()
                 ct = r.headers.get("content-type", "application/json")
             except urllib.error.HTTPError as e:
@@ -203,7 +226,9 @@ def make_handler(out_dir: pathlib.Path, openai_base: str, anthropic_base: str | 
                    "user_agent": self.headers.get("user-agent", ""), "body": req_body,
                    "response_error": response_error,
                    "served_model": served_model(data),
-                   "usage": parse_usage(data) if code == 200 else {"prompt": 0, "completion": 0}}
+                   "usage": parse_usage(data) if code == 200 else {"prompt": 0, "completion": 0},
+                   "t_start": t_start if code == 200 else None, "t_first_byte": t_first if code == 200 else None,
+                   "truncated": stream_truncated(data, req_body) if code == 200 and not wants_stream else False}
             (out_dir / f"{time.time_ns()}.json").write_text(json.dumps(rec))
             if wants_stream and code == 200:
                 try:
@@ -240,17 +265,24 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--openai-base", required=True)
     ap.add_argument("--anthropic-base", default=None)
-    ap.add_argument("--key-env", required=True)
+    ap.add_argument("--key-env", default=None)
+    ap.add_argument("--passthrough", action="store_true",
+                    help="forward the harness's own Authorization and x-api-key to the Anthropic upstream unchanged")
     a = ap.parse_args(argv)
-    key = os.environ.get(a.key_env)
-    if not key:
-        print(f"environment variable {a.key_env} is not set", file=sys.stderr)
-        return 2
+    key = None
+    if not a.passthrough:
+        if not a.key_env:
+            ap.error("--key-env is required unless --passthrough is given")
+        key = os.environ.get(a.key_env)
+        if not key:
+            print(f"environment variable {a.key_env} is not set", file=sys.stderr)
+            return 2
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     if os.path.exists(a.sock):
         os.unlink(a.sock)
-    handler = make_handler(out, a.openai_base.rstrip("/"), (a.anthropic_base or None) and a.anthropic_base.rstrip("/"), key)
+    handler = make_handler(out, a.openai_base.rstrip("/"), (a.anthropic_base or None) and a.anthropic_base.rstrip("/"), key,
+                           a.passthrough)
     UnixThreadingServer(a.sock, handler).serve_forever()
     return 0
 

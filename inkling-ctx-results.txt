@@ -1,0 +1,5 @@
+== fork-128k ctx=131072 kv=q8_0 n-cpu-moe=8
+  vram_after_load_MiB=15772
+{"long_prompt_tokens": 36054, "prefill_tps": 58.2, "decode_tps_at_depth": 12.2, "seconds": 625}
+  vram_after_long_MiB=14578
+== fork-256k ctx=262144 kv=q4_0 n-cpu-moe=10

@@ -1,0 +1,23 @@
+# Template for one cell. run-night.sh replaces __CELL__ with the cell directory.
+[provider]
+name = "llama-swap"
+model = "inkling-2-mini"
+openai_base_url = "http://10.10.20.3:11435/v1"
+api_key_env = "AGB_LOCAL_KEY"     # set to "none" by run-night.sh; llama-swap takes no key
+upstream = "key"
+
+[run]
+tasks_dir = "/home/yocoms/projects/agent-harness-bench/public-night/tasks"
+harness_dir = "/home/yocoms/projects/agent-harness-bench/public-night/harnesses"
+settings_file = "/home/yocoms/projects/agent-harness-bench/public-night/config/settings.toml"
+work_dir = "__CELL__/bench"
+max_sessions = 1
+reps = 1
+timeout_s = 600
+retry_failed = 0
+keep_workspaces = true
+prompt = "Read TASK.md in the current directory and complete the task. Work only in this directory. Do not edit the test files. Before you finish, run `python3 -m pytest -q` and make it pass."
+grade_cmd = ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+
+[tui]
+icons = "ascii"

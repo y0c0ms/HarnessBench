@@ -67,6 +67,11 @@ class Harness:
     def command(self, binary: str, provider, prompt: str) -> list[str]:
         raise NotImplementedError
 
+    def cleanup(self, home: pathlib.Path) -> None:
+        """Runs after every harness process ends, pass or fail. Removes anything copied into the private HOME that must
+        not outlive the run (a copied credential). The capture and the grading records are kept."""
+        return None
+
 
 class Oracle(Harness):
     """Built-in self-test: applies the task's reference solution. No model, no network, no sandbox."""

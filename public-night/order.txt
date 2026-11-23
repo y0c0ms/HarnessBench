@@ -1,0 +1,26 @@
+# Python track, first 24 of the 34 tasks in a seeded shuffle (seed 20261122). One task per line.
+# The scheduler runs each line as a pair: Pi then spidair. Delete lines to shorten the run.
+wordy
+transpose
+rest-api
+go-counting
+pig-latin
+bottle-song
+dominoes
+book-store
+robot-name
+bowling
+two-bucket
+simple-linked-list
+phone-number
+list-ops
+poker
+food-chain
+sgf-parsing
+forth
+grade-school
+dot-dsl
+variable-length-quantity
+zipper
+hangman
+connect

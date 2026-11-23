@@ -23,6 +23,11 @@ class Provider:
     openai_base_url: str            # OpenAI-compatible, must serve /v1/chat/completions and /v1/models
     anthropic_base_url: str | None  # Anthropic-compatible (/v1/messages). Enables the claude harness.
     api_key_env: str                # NAME of the environment variable holding the key. The key itself is never written to disk.
+    upstream: str = "key"           # "key": the proxy injects api_key_env's key. "anthropic-passthrough": the harness's own credential goes to anthropic_base_url unchanged
+
+    @property
+    def passthrough(self) -> bool:
+        return self.upstream == "anthropic-passthrough"
 
 
 @dataclasses.dataclass
@@ -89,12 +94,19 @@ def load(path: str | pathlib.Path) -> Config:
         return q if q.is_absolute() else (base / q)
 
     p = raw.get("provider", {})
+    upstream = p.get("upstream", "key")
+    if upstream not in ("key", "anthropic-passthrough"):
+        raise ConfigError("[provider] upstream must be 'key' or 'anthropic-passthrough'")
+    passthrough = upstream == "anthropic-passthrough"
+    if passthrough and not p.get("anthropic_base_url"):
+        raise ConfigError("[provider] upstream 'anthropic-passthrough' needs anthropic_base_url")
     provider = Provider(
         name=p.get("name", "provider"),
         model=_req(p, "model", "[provider]"),
-        openai_base_url=_req(p, "openai_base_url", "[provider]").rstrip("/"),
+        openai_base_url=(p.get("openai_base_url", "") if passthrough else _req(p, "openai_base_url", "[provider]")).rstrip("/"),
         anthropic_base_url=_opt_url(p.get("anthropic_base_url")),
-        api_key_env=_req(p, "api_key_env", "[provider]"),
+        api_key_env="" if passthrough else _req(p, "api_key_env", "[provider]"),
+        upstream=upstream,
     )
 
     j = raw.get("judge", {})

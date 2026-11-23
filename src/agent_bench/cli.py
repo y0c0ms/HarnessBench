@@ -163,7 +163,7 @@ def cmd_run(args) -> int:
     if not chosen:
         print("no runnable harnesses")
         return 2
-    if any(h.needs_model for h in chosen) and not os.environ.get(cfg.provider.api_key_env):
+    if any(h.needs_model for h in chosen) and not cfg.provider.passthrough and not os.environ.get(cfg.provider.api_key_env):
         print(f"set {cfg.provider.api_key_env} (the provider key) in the environment")
         return 2
     if cfg.judge is not None and not os.environ.get(cfg.judge.api_key_env):
@@ -259,7 +259,7 @@ def cmd_check_settings(args) -> int:
     if not chosen:
         print("no runnable harnesses to check")
         return 2
-    if not os.environ.get(cfg.provider.api_key_env):
+    if not cfg.provider.passthrough and not os.environ.get(cfg.provider.api_key_env):
         print(f"set {cfg.provider.api_key_env} (the provider key) in the environment")
         return 2
     report = settings_check.check(cfg, chosen)
