@@ -1,0 +1,20 @@
+{
+ "body": {
+  "messages": [],
+  "model": "qwen3.6-35b-fast"
+ },
+ "path": "/v1/chat/completions",
+ "response_error": null,
+ "served_model": "/home/yocoms/llama/models/Qwen3.6-35B-A3B-UD-IQ3_S.gguf",
+ "status": 200,
+ "t": 112.0,
+ "t_first_byte": 109.8,
+ "t_start": 109.0,
+ "usage": {
+  "cache_read": 0,
+  "cache_write": 0,
+  "completion": 151,
+  "prompt": 8322
+ },
+ "user_agent": "omp/18.20.0"
+}

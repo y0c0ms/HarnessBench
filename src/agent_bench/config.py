@@ -5,6 +5,8 @@ import dataclasses
 import pathlib
 import tomllib
 
+from .pricing import Price
+
 DEFAULT_PROMPT = (
     "Read TASK.md in the current directory and complete the task. Work only in this directory. "
     "Before you finish, run `python3 -m pytest -q` and make it pass."
@@ -62,6 +64,7 @@ class Config:
     keep_workspaces: bool
     icons: str                      # "emoji" or "ascii"
     binaries: dict[str, str]        # optional explicit executable per harness
+    pricing: dict[str, Price] = dataclasses.field(default_factory=dict)   # [pricing.<model-id>] tables, USD per million tokens
 
 
 def _load_settings(path: pathlib.Path) -> dict:
@@ -80,6 +83,30 @@ def _req(d: dict, key: str, where: str):
     if key not in d or d[key] in ("", None):
         raise ConfigError(f"{where}: missing required key '{key}'")
     return d[key]
+
+
+def _load_pricing(raw: dict) -> dict[str, Price]:
+    out: dict[str, Price] = {}
+    for model, t in raw.get("pricing", {}).items():
+        where = f"[pricing.{model}]"
+        if not isinstance(t, dict) or ("input" not in t and "output" not in t):
+            # an unquoted dotted id such as qwen3.6-35b parses as nested tables: the first key is not a rate
+            raise ConfigError(f"{where}: no rates here; quote dotted model ids, e.g. [pricing.\"qwen3.6-35b\"]")
+        rates = {}
+        for k in ("input", "output", "cache_read", "cache_write"):
+            if k not in t:
+                if k in ("input", "output"):
+                    raise ConfigError(f"{where}: missing required key '{k}'")
+                continue
+            v = t[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+                raise ConfigError(f"{where}: '{k}' must be a non-negative number (USD per million tokens)")
+            rates[k] = float(v)
+        extra = set(t) - {"input", "output", "cache_read", "cache_write"}
+        if extra:
+            raise ConfigError(f"{where}: unknown keys {sorted(extra)}")
+        out[model] = Price(**rates)
+    return out
 
 
 def load(path: str | pathlib.Path) -> Config:
@@ -149,4 +176,5 @@ def load(path: str | pathlib.Path) -> Config:
         keep_workspaces=bool(r.get("keep_workspaces", False)),
         icons=icons,
         binaries={k: str(v) for k, v in raw.get("binaries", {}).items()},
+        pricing=_load_pricing(raw),
     )

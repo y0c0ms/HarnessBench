@@ -1,0 +1,15 @@
+{
+ "body": null,
+ "path": "/v1/models",
+ "response_error": null,
+ "served_model": null,
+ "status": 200,
+ "t": 1795285990.454055,
+ "usage": {
+  "cache_read": 0,
+  "cache_write": 0,
+  "completion": 0,
+  "prompt": 0
+ },
+ "user_agent": "omp/18.20.0"
+}

@@ -1,0 +1,20 @@
+{
+ "body": {
+  "messages": [],
+  "model": "qwen3.6-35b-fast"
+ },
+ "path": "/v1/chat/completions",
+ "response_error": "rate limit exceeded",
+ "served_model": "/home/yocoms/llama/models/Qwen3.6-35B-A3B-UD-IQ3_S.gguf",
+ "status": 429,
+ "t": 108.5,
+ "t_first_byte": null,
+ "t_start": null,
+ "usage": {
+  "cache_read": 0,
+  "cache_write": 0,
+  "completion": 0,
+  "prompt": 0
+ },
+ "user_agent": "omp/18.20.0"
+}

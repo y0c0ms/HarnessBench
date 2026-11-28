@@ -27,6 +27,7 @@ from . import sandbox
 from .config import Config
 from .adapter import Harness
 from .judge import judge_run
+from . import metrics
 from .measure import ResourceSampler
 from .tasks import Task
 
@@ -304,6 +305,10 @@ def run_one(cfg: Config, task: Task, harness: Harness, rep: int, attempt: int,
     diff = _workspace_diff(task.starter, ws, skip)
     (run_dir / "change.diff").write_text(diff)
     rec.update(_usage(capture))
+    try:
+        rec["metrics"] = metrics.compute(rec, run_dir, home, harness, cfg.pricing)
+    except Exception as e:
+        rec["metrics_error"] = str(e)
     if judge_cfg is not None and not rec["error"] and not rec["killed"]:
         _write_live(live, phase="judging")
         rec["judge"] = judge_run(judge_cfg, task, diff, rec["pass"], rec["pytest"])

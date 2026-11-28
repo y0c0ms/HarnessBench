@@ -28,6 +28,13 @@ keep_workspaces = false
 [tui]
 icons = "emoji"                     # or "ascii"
 
+# [pricing."your-model-id"]         # optional: cost in USD per million tokens. Quote the model id when it has dots
+#                                   # (an unquoted [pricing.qwen3.6-35b] would parse as nested tables and is rejected).
+# input = 0.50                      # required: uncached input
+# output = 2.00                     # required: completion
+# cache_read = 0.05                 # optional: falls back to the input rate (the run then says rates_assumed)
+# cache_write = 0.50                # optional: falls back to the input rate
+
 # [judge]                           # optional qualitative judge, run after each grading
 # enabled = true
 # api = "openai"                    # or "anthropic"
